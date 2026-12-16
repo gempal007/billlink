@@ -36,8 +36,19 @@ input,textarea{width:100%;padding:10px;margin:6px 0 12px;border:1px solid #ccc;b
 const $=id=>document.getElementById(id);
 let token=null,username=null,current=null;
 const inPiBrowser=/PiBrowser/i.test(navigator.userAgent)||!!window.Pi?.authenticate;
-try{Pi.init({version:"2.0",sandbox:location.hostname==="localhost"})}catch(e){}
-async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})}});const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);return d}
+try{Pi.init({version:"2.0",sandbox:/localhost|github\.io|vercel\.app/.test(location.hostname)})}catch(e){} // staging/testnet hosts; flip to false for mainnet listing
+// Static-host demo fallback (e.g. GitHub Pages): only outside Pi Browser,
+// so a real Pi payment can never be fake-settled. Server deploy = real API.
+const demoStore=()=>JSON.parse(localStorage.billlinkDemo||"[]");
+const demoSave=l=>localStorage.billlinkDemo=JSON.stringify(l);
+function demoApi(path,opts={}){const b=opts.body?JSON.parse(opts.body):{};let list=demoStore();
+  if(path==="/api/verify")return{demo:true,user:{username:"demo-pioneer"}};
+  if(path==="/api/invoices"&&opts.method==="POST"){const inv={id:Math.random().toString(16).slice(2,10),seller:b.seller,item:b.item,amountPi:Number(b.amountPi),note:b.note||"",status:"OPEN",buyer:null};list.push(inv);demoSave(list);return inv}
+  if(path.startsWith("/api/invoices?"))return list.filter(i=>i.seller===username);
+  const m=path.match(/^\/api\/invoices\/(\w+)$/);if(m){const inv=list.find(i=>i.id===m[1]);if(!inv)throw new Error("not found (demo links work in the browser that created them)");return inv}
+  if(path==="/api/payments/complete"){const inv=list.find(i=>i.id===b.invoiceId);if(!inv||inv.status==="PAID")throw new Error("already paid / not found");Object.assign(inv,{status:"PAID",buyer:b.buyer});demoSave(list);return inv}
+  throw new Error("demo mode: server API unavailable")}
+async function api(path,opts={}){try{const r=await fetch(path,{...opts,headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})}});const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);return d}catch(e){if(inPiBrowser)throw e;return demoApi(path,opts)}}
 function onIncompletePayment(p){return api("/api/payments/complete",{method:"POST",body:JSON.stringify({paymentId:p.identifier,txid:p.transaction?.txid,invoiceId:p.metadata?.invoiceId})}).catch(()=>{})}
 $("login").onclick=async()=>{
   try{
