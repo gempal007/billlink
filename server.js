@@ -62,7 +62,7 @@ async function piApi(path, { method = 'GET', token, key, body } = {}) {
 const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
 const readBody = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => b += c); req.on('end', () => r(b ? JSON.parse(b) : {})); });
 
-export const server = createServer(async (req, res) => {
+export const handler = async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     const token = (req.headers.authorization || '').replace('Bearer ', '');
@@ -136,7 +136,8 @@ export const server = createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': types[extname(file)] || 'application/octet-stream' });
     res.end(data);
   } catch (e) { json(res, 500, { error: String(e.message || e) }); }
-});
+};
+export const server = createServer(handler);
 
 if (process.argv[1] === fileURLToPath(import.meta.url))
   server.listen(PORT, () => console.log(`BillLink http://localhost:${PORT} (Pi payments: ${API_KEY ? 'live' : 'demo — set PI_API_KEY'})`));
