@@ -92,16 +92,24 @@ $("login").onclick=async()=>{
 };
 $("make").onclick=async()=>{
   try{const inv=await api("/api/invoices",{method:"POST",body:JSON.stringify({seller:username,item:$("item").value,amountPi:$("amount").value,note:$("note").value})});
-  const link=location.origin+location.pathname+"#inv="+inv.id;
+  // Payer must open the link inside Pi Browser to pay, so share the
+  // pinet.com app URL (location.origin is the vercel.app proxy target).
+  const link=(inPiBrowser?"https://billlink8602.pinet.com/":location.origin+location.pathname)+"#inv="+inv.id;
   $("link").innerHTML='Share this link: <a href="'+link+'">'+link+"</a>";loadDash()}catch(e){$("link").textContent=e.message}
 };
 async function loadDash(){const list=await api("/api/invoices?seller="+encodeURIComponent(username));
-  $("list").innerHTML=list.length?list.map(i=>`<p><b>${i.item}</b> — ${i.amountPi} Pi <span class="badge ${i.status.toLowerCase()}">${i.status}</span><br><small>#${i.id}${i.buyer?" · paid by @"+i.buyer:""}</small></p>`).join(""):"<small>No invoices yet.</small>"}
+  $("list").innerHTML=list.length?list.map(i=>`<p><b>${i.item}</b> — ${i.amountPi} Pi <span class="badge ${i.status.toLowerCase()}">${i.status}</span><br><small>#${i.id}${i.buyer?" · paid by @"+i.buyer:""}${i.status==="OPEN"?' · <a href="#inv='+i.id+'">Pay</a>':""}</small></p>`).join(""):"<small>No invoices yet.</small>"}
 async function maybeShowInvoice(){const id=new URLSearchParams(location.hash.slice(1)).get("inv");if(!id)return;
-  current=await api("/api/invoices/"+id);$("paycard").hidden=false;
+  try{current=await api("/api/invoices/"+id)}catch(e){$("paycard").hidden=false;$("inv").innerHTML="<p>Invoice not found — it may have expired or the server restarted. Ask the seller for a fresh link.</p>";$("pay").disabled=true;return}
+  $("paycard").hidden=false;
   $("inv").innerHTML=`<p><b>${current.item}</b> — ${current.amountPi} Pi <span class="badge ${current.status.toLowerCase()}">${current.status}</span></p><small>from @${current.seller}${current.note?" · "+current.note:""}</small>`;
-  $("pay").disabled=current.status!=="OPEN"}
+  $("pay").disabled=current.status!=="OPEN";
+  $("paycard").scrollIntoView({behavior:"smooth"})}
+// Clicking an invoice link on the same page only changes the hash —
+// without this listener the payer view never renders (reported bug).
+addEventListener("hashchange",()=>maybeShowInvoice().catch(()=>{}));
 $("pay").onclick=async()=>{
+  if(inPiBrowser&&!token){await $("login").onclick();if(!token){$("paymsg").textContent="Sign in with Pi first, then tap Pay again.";return}}
   const sdkOk=await loadPi();
   if(inPiBrowser&&!sdkOk){$("paymsg").textContent="Pi SDK failed to load — reopen in Pi Browser.";return}
   if(!(sdkOk&&inPiBrowser)){ // demo settle so judges can run the full flow
