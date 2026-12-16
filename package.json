@@ -1,0 +1,1 @@
+{"description":"Invoice links paid in Pi — for sellers, freelancers and creators in the Pi ecosystem","engines":{"node":">=20"},"license":"MIT","name":"billlink","scripts":{"start":"node server.js","test":"node --test"},"type":"module","version":"0.1.0"}
