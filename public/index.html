@@ -16,6 +16,7 @@ input,textarea{width:100%;padding:10px;margin:6px 0 12px;border:1px solid #ccc;b
 <div class="card">
   <button id="login">Sign in with Pi</button>
   <p id="who"><small>Sign-in uses Pi Authentication only. No passwords, no other wallets.</small></p>
+  <p><small id="diag"></small></p>
 </div>
 <div class="card" id="create" hidden>
   <h3>Create invoice</h3>
@@ -35,8 +36,33 @@ input,textarea{width:100%;padding:10px;margin:6px 0 12px;border:1px solid #ccc;b
 <script>
 const $=id=>document.getElementById(id);
 let token=null,username=null,current=null;
-const inPiBrowser=/PiBrowser/i.test(navigator.userAgent)||!!window.Pi?.authenticate;
-try{Pi.init({version:"2.0",sandbox:/localhost|github\.io|vercel\.app/.test(location.hostname)})}catch(e){} // staging/testnet hosts; flip to false for mainnet listing
+// Pi Browser serves the app from *.pinet.com (staging) — hostname is the
+// reliable signal; the SDK object exists in any browser once the script
+// loads, so window.Pi alone does NOT mean Pi Browser. UA is a fallback.
+const host=location.hostname;
+const inPiBrowser=/(^|\.)pinet\.com$/.test(host)||host==="sandbox.minepi.com"||/PiBrowser/i.test(navigator.userAgent);
+// Staging/testnet app: sandbox must be true on pinet.com too (the old
+// regex missed it, so init targeted mainnet and auth fell through).
+// Flip only for the production/mainnet build: ?mainnet=1
+const sandbox=!new URLSearchParams(location.search).has("mainnet");
+// On pinet.com the API lives on the verified public URL, not the proxy.
+const apiBase=/(^|\.)pinet\.com$/.test(host)?"https://billlink.vercel.app":"";
+let piReady=null;
+function loadPi(){
+  if(piReady)return piReady;
+  piReady=new Promise((resolve)=>{
+    const t0=Date.now();
+    const tick=()=>{
+      if(window.Pi&&Pi.init){try{const r=Pi.init({version:"2.0",sandbox});if(r&&r.then)r.then(()=>resolve(true),()=>resolve(true));else resolve(true)}catch(e){resolve(true)}}
+      else if(Date.now()-t0>8000)resolve(false);
+      else setTimeout(tick,150);
+    };
+    if(!window.Pi){const s=document.createElement("script");s.src="https://sdk.minepi.com/pi-sdk.js";s.onload=tick;s.onerror=tick;document.head.appendChild(s)}
+    tick();
+  });
+  return piReady;
+}
+loadPi().then(ok=>{const d=$("diag");if(d)d.textContent="host "+host+" · Pi SDK "+(ok?"ready":"NOT loaded")+" · sandbox "+(sandbox?"on (testnet)":"off (mainnet)")+(inPiBrowser?" · Pi Browser":"")});
 // Static-host demo fallback (e.g. GitHub Pages): only outside Pi Browser,
 // so a real Pi payment can never be fake-settled. Server deploy = real API.
 const demoStore=()=>JSON.parse(localStorage.billlinkDemo||"[]");
@@ -48,13 +74,19 @@ function demoApi(path,opts={}){const b=opts.body?JSON.parse(opts.body):{};let li
   const m=path.match(/^\/api\/invoices\/(\w+)$/);if(m){const inv=list.find(i=>i.id===m[1]);if(!inv)throw new Error("not found (demo links work in the browser that created them)");return inv}
   if(path==="/api/payments/complete"){const inv=list.find(i=>i.id===b.invoiceId);if(!inv||inv.status==="PAID")throw new Error("already paid / not found");Object.assign(inv,{status:"PAID",buyer:b.buyer});demoSave(list);return inv}
   throw new Error("demo mode: server API unavailable")}
-async function api(path,opts={}){try{const r=await fetch(path,{...opts,headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})}});const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);return d}catch(e){if(inPiBrowser)throw e;return demoApi(path,opts)}}
+async function api(path,opts={}){try{const r=await fetch(apiBase+path,{...opts,headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})}});const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);return d}catch(e){if(inPiBrowser)throw e;return demoApi(path,opts)}}
 function onIncompletePayment(p){return api("/api/payments/complete",{method:"POST",body:JSON.stringify({paymentId:p.identifier,txid:p.transaction?.txid,invoiceId:p.metadata?.invoiceId})}).catch(()=>{})}
 $("login").onclick=async()=>{
   try{
-    if(window.Pi&&inPiBrowser){const auth=await Pi.authenticate(["username","payments"],onIncompletePayment);token=auth.accessToken;username=auth.user.username}
-    const v=await api("/api/verify",{method:"POST"});username=v.user.username;
-    $("who").textContent="Signed in as @"+username+(v.demo?" (demo mode outside Pi Browser)":"");
+    $("who").textContent="Signing in with Pi…";
+    const sdkOk=await loadPi();
+    if(inPiBrowser&&!sdkOk)throw new Error("Pi SDK failed to load in Pi Browser — reopen the app and retry");
+    if(sdkOk&&inPiBrowser){const auth=await Pi.authenticate(["username","payments"],onIncompletePayment);token=auth.accessToken;username=auth.user.username}
+    const v=await api("/api/verify",{method:"POST"});
+    // Server demo mode (PI_API_KEY unset) must not overwrite a real Pi
+    // identity with demo-pioneer — that was the reported bug.
+    if(!username)username=v.user.username;
+    $("who").textContent="Signed in as @"+username+(v.demo?(token?" (Pi auth OK; server demo mode — PI_API_KEY not set yet)":" (demo mode outside Pi Browser)"):"");
     $("create").hidden=$("dash").hidden=false;loadDash();maybeShowInvoice();
   }catch(e){$("who").textContent="Sign-in failed: "+e.message}
 };
@@ -70,7 +102,9 @@ async function maybeShowInvoice(){const id=new URLSearchParams(location.hash.sli
   $("inv").innerHTML=`<p><b>${current.item}</b> — ${current.amountPi} Pi <span class="badge ${current.status.toLowerCase()}">${current.status}</span></p><small>from @${current.seller}${current.note?" · "+current.note:""}</small>`;
   $("pay").disabled=current.status!=="OPEN"}
 $("pay").onclick=async()=>{
-  if(!(window.Pi&&inPiBrowser)){ // demo settle so judges can run the full flow
+  const sdkOk=await loadPi();
+  if(inPiBrowser&&!sdkOk){$("paymsg").textContent="Pi SDK failed to load — reopen in Pi Browser.";return}
+  if(!(sdkOk&&inPiBrowser)){ // demo settle so judges can run the full flow
     const done=await api("/api/payments/complete",{method:"POST",body:JSON.stringify({paymentId:"demo-"+Date.now(),txid:"demo-tx",invoiceId:current.id,buyer:username})});
     $("paymsg").textContent="Demo payment settled — invoice PAID.";maybeShowInvoice();loadDash();return}
   Pi.createPayment({amount:current.amountPi,memo:"BillLink invoice "+current.id,metadata:{invoiceId:current.id}},{

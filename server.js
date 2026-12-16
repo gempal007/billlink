@@ -59,13 +59,17 @@ async function piApi(path, { method = 'GET', token, key, body } = {}) {
   return data;
 }
 
-const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+// CORS: Pi Browser serves the app from *.pinet.com while the API lives on
+// billlink.vercel.app, so API calls are cross-origin (Bearer token, no cookies).
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type,Authorization' };
+const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', ...CORS }); res.end(JSON.stringify(obj)); };
 const readBody = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => b += c); req.on('end', () => r(b ? JSON.parse(b) : {})); });
 
 export const handler = async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     const token = (req.headers.authorization || '').replace('Bearer ', '');
+    if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
 
     if (url.pathname === '/api/health') return json(res, 200, { ok: true, piPayments: API_KEY ? 'live' : 'demo' });
 
